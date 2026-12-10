@@ -1,33 +1,38 @@
-# Bislama Translator
+# Bislama Translator v2
 
-A Chinese ⇄ Vanuatu Bislama progressive web app (PWA), with speech-to-text input and spoken output.
+Chinese ⇄ Vanuatu Bislama translator, with activation-code/device binding, word-level explanations, speech-rate controls, and an admin page.
 
-## Included
-- Chinese → Bislama and Bislama → Chinese
-- Daily, formal, business, and firm tone presets
-- Browser microphone speech recognition
-- Text-to-speech playback
-- Copy translation
-- Installable PWA shell
+## Features
+- Translation prompts tuned for natural everyday Vanuatu Bislama, with daily/formal/workplace/firm styles.
+- Bislama → Simplified Chinese and Chinese → Bislama.
+- Click an individual result word to request a contextual Chinese explanation.
+- Browser speech input and speech output, with adjustable playback speed.
+- One-time activation codes bound to a browser/device token; admin can issue, list, revoke, and reset codes.
+- PostgreSQL stores hashed activation codes and hashed device tokens.
 
-## Important: deployment is required
-This ZIP is the complete application source, but it is not yet a publicly hosted app. To use it on an iPhone from anywhere, deploy it to a server with HTTPS and configure an OpenAI API key on the server. Never put the API key in `public/` or in browser JavaScript.
+## Required environment variables
+- `OPENAI_API_KEY`: OpenAI API key (server-side only).
+- `OPENAI_MODEL`: model name available to your API account (default `gpt-4.1-mini`).
+- `DATABASE_URL`: Render PostgreSQL **Internal Database URL**.
+- `ADMIN_SECRET`: a private random secret of at least 32 characters. Never put it in GitHub or the browser.
+- `DATABASE_SSL`: leave unset/false when using Render's internal URL in the same region. Set `true` only if your connection requires TLS.
 
-## Run locally
-Requires Node.js 18 or newer.
+## Deploy on Render
+1. Create a Render PostgreSQL database. For permanent production data, select a paid database plan; Render Free Postgres expires after 30 days.
+2. Put the web service and database in the same Render region. Copy the database's **Internal Database URL** from the database Connect page.
+3. In the existing Web Service → Environment, add `DATABASE_URL`, `ADMIN_SECRET`, and ensure `OPENAI_API_KEY` and `OPENAI_MODEL` remain present. Keep all values private.
+4. Push this project to the existing GitHub repository and let the existing Render service deploy. Build command may be `npm install`; Start command is `npm start`.
+5. Open `/admin.html`, enter `ADMIN_SECRET`, create activation codes, and share each generated code with one person/device.
+6. Open the normal site URL. Enter an activation code on the device that should be bound.
 
-1. Extract this ZIP.
-2. In this folder run `npm install`.
-3. Copy `.env.example` to `.env` and set your API key and model.
-4. Load the environment variables, then run `npm start`.
-   - macOS/Linux example: `export OPENAI_API_KEY="your-key"; npm start`
-   - Windows PowerShell: `$env:OPENAI_API_KEY="your-key"; npm start`
-5. Open `http://localhost:3000`.
+## Local development
+Node.js 18+ is required. Run `npm install`, set the environment variables above, then `npm start`.
 
-Microphone access generally requires HTTPS, except on localhost. Browser speech recognition availability and Bislama voice support vary by device/browser. Bislama may be spoken using the browser's default voice if a dedicated Bislama voice is unavailable.
+## Device-binding limitation
+The app binds an activation code to a high-entropy token stored in that browser's local storage. This prevents normal reuse on another browser/device, but it is not hardware-level DRM. Clearing site data, changing browser profiles, or reinstalling the browser can remove the token; an administrator must reset that code's binding. Someone who deliberately copies the token can clone the browser authorization.
 
-## Hosting
-Deploy the Node.js project to a Node-capable hosting service. Set `OPENAI_API_KEY` as a private environment variable and optionally set `OPENAI_MODEL`. Enable HTTPS. Do not commit `.env` or expose the API key.
+## Speech limitation
+Speech recognition and speech synthesis are provided by the browser/device. There is no guarantee that a dedicated Vanuatu Bislama voice exists on a given phone. The speed selector changes playback rate, not the quality or accent of the system voice.
 
-## Cost and privacy
-Translation calls use the OpenAI API and are billed separately from a ChatGPT subscription. Speech recognition and speech playback are provided by the browser/device and may be processed by its speech service. The app sends text entered for translation to the configured server and OpenAI API.
+## Billing
+OpenAI API calls are billed separately from a ChatGPT subscription. Render database/hosting charges are separate too.
