@@ -121,8 +121,16 @@ app.post("/api/translate", rateLimit("translate", 40, 60 * 60 * 1000), requireDa
     const { text, direction = "zh-bi", style = "daily" } = req.body || {};
     if (typeof text !== "string" || !text.trim() || text.length > 5000) return res.status(400).json({ error: "请输入有效内容（最多 5000 个字符）。" });
     if (!API_KEY) return res.status(503).json({ error: "服务器尚未配置 OPENAI_API_KEY。" });
-    const directionText = direction === "bi-zh" ? "Translate the input from Vanuatu Bislama into Simplified Chinese." : "Translate the input from Simplified Chinese into Vanuatu Bislama.";
-    const instruction = `${baseRules}\n${directionText}\nStyle: ${styles[style] || styles.daily}`;
+
+    // Detect the source language from the actual input, rather than trusting
+    // a stale or incorrectly selected direction in the browser.
+    const hasChinese = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/.test(text);
+    const actualDirection = hasChinese ? "zh-bi" : "bi-zh";
+    const directionText = actualDirection === "bi-zh"
+      ? "SOURCE LANGUAGE: Vanuatu Bislama. TARGET LANGUAGE: Simplified Chinese. Translate the user's Bislama into natural, accurate Simplified Chinese. The output MUST be Chinese characters. Do NOT repeat, paraphrase, or leave the answer in Bislama. If the input contains English loanwords commonly used in Bislama, translate their meaning in context."
+      : "SOURCE LANGUAGE: Simplified Chinese. TARGET LANGUAGE: Vanuatu Bislama. Translate the user's Chinese into natural, locally spoken Vanuatu Bislama. The output MUST be Bislama, not Chinese.";
+    const styleText = actualDirection === "zh-bi" ? `\nStyle: ${styles[style] || styles.daily}` : "";
+    const instruction = `${baseRules}\n${directionText}${styleText}\nReturn only the translation, with no explanation.`;
     const response = await fetch("https://api.openai.com/v1/responses", {
       method: "POST",
       headers: { "Authorization": `Bearer ${API_KEY}`, "Content-Type": "application/json" },
