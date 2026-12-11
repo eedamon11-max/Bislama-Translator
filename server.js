@@ -8,7 +8,7 @@ const { Pool } = pg;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 app.set("trust proxy", 1);
-app.use(express.json({ limit: "32kb" }));
+app.use(express.json({ limit: "14mb" }));
 app.use(express.static(path.join(__dirname, "public"), { etag: true, maxAge: "1h", setHeaders(res, filePath) { if (filePath.endsWith(".html") || filePath.endsWith("sw.js")) res.setHeader("Cache-Control", "no-cache"); } }));
 
 const PORT = process.env.PORT || 3000;
@@ -116,21 +116,40 @@ For Chinese to Bislama: write idiomatic, locally understandable Vanuatu Bislama,
 For Bislama to Chinese: interpret the sentence in its Vanuatu context and translate its intended meaning into natural Simplified Chinese. Do not mechanically map each word.
 Never add facts, explanations, greetings, or advice. Return only the translation. If genuinely ambiguous, choose the most likely natural interpretation and preserve ambiguity rather than inventing detail.`;
 
-app.post("/api/translate", rateLimit("translate", 40, 60 * 60 * 1000), requireDatabase, requireDevice, async (req, res) => {
+async function getLearningContext(deviceToken, input) {
   try {
-    const { text, direction = "zh-bi", style = "daily" } = req.body || {};
+    const r = await pool.query(
+      "SELECT source_text, corrected_text, note FROM learning_memory WHERE device_hash = $1 ORDER BY created_at DESC LIMIT 12",
+      [hash(deviceToken)]
+    );
+    if (!r.rowCount) return "";
+    return "\n\nUSER-CONFIRMED PERSONAL TRANSLATION MEMORY (use only when relevant; current input always takes priority):\n" +
+      r.rows.map(x => `Source: ${String(x.source_text).slice(0,500)}\nConfirmed translation: ${String(x.corrected_text).slice(0,700)}${x.note ? `\nNote: ${x.note}` : ""}`).join("\n---\n");
+  } catch { return ""; }
+}
+async function saveHistory(deviceToken, sourceText, translatedText, sourceType = "text", targetLanguage = "Chinese") {
+  try {
+    await pool.query(
+      "INSERT INTO translation_history (device_hash, source_text, translated_text, source_type, target_language) VALUES ($1,$2,$3,$4,$5)",
+      [hash(deviceToken), String(sourceText).slice(0, 10000), String(translatedText).slice(0, 12000), sourceType, targetLanguage]
+    );
+  } catch (e) { console.error("History save failed:", e.message); }
+}
+
+app.post("/api/translate", rateLimit("translate", 60, 60 * 60 * 1000), requireDatabase, requireDevice, async (req, res) => {
+  try {
+    const { text, targetLanguage = "Bislama", style = "daily" } = req.body || {};
     if (typeof text !== "string" || !text.trim() || text.length > 5000) return res.status(400).json({ error: "请输入有效内容（最多 5000 个字符）。" });
+    if (!["Bislama", "English"].includes(targetLanguage)) return res.status(400).json({ error: "中文翻译目标无效。" });
     if (!API_KEY) return res.status(503).json({ error: "服务器尚未配置 OPENAI_API_KEY。" });
 
-    // Detect the source language from the actual input, rather than trusting
-    // a stale or incorrectly selected direction in the browser.
     const hasChinese = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/.test(text);
-    const actualDirection = hasChinese ? "zh-bi" : "bi-zh";
-    const directionText = actualDirection === "bi-zh"
-      ? "SOURCE LANGUAGE: Vanuatu Bislama. TARGET LANGUAGE: Simplified Chinese. Translate the user's Bislama into natural, accurate Simplified Chinese. The output MUST be Chinese characters. Do NOT repeat, paraphrase, or leave the answer in Bislama. If the input contains English loanwords commonly used in Bislama, translate their meaning in context."
-      : "SOURCE LANGUAGE: Simplified Chinese. TARGET LANGUAGE: Vanuatu Bislama. Translate the user's Chinese into natural, locally spoken Vanuatu Bislama. The output MUST be Bislama, not Chinese.";
-    const styleText = actualDirection === "zh-bi" ? `\nStyle: ${styles[style] || styles.daily}` : "";
-    const instruction = `${baseRules}\n${directionText}${styleText}\nReturn only the translation, with no explanation.`;
+    const learning = await getLearningContext(req.deviceToken, text);
+    const directionText = hasChinese
+      ? `The source is Simplified Chinese. Translate it into ${targetLanguage === "English" ? "natural, clear English" : "natural, locally spoken Vanuatu Bislama"}. The output MUST be in ${targetLanguage}.`
+      : "First identify whether the source is English or Vanuatu Bislama. Translate English or Vanuatu Bislama into natural Simplified Chinese. The output MUST be Simplified Chinese characters. Do not leave the answer in English or Bislama.";
+    const styleText = hasChinese && targetLanguage === "Bislama" ? `\nStyle: ${styles[style] || styles.daily}` : "";
+    const instruction = `${baseRules}\n${directionText}${styleText}${learning}\nReturn only the translation, with no explanation.`;
     const response = await fetch("https://api.openai.com/v1/responses", {
       method: "POST",
       headers: { "Authorization": `Bearer ${API_KEY}`, "Content-Type": "application/json" },
@@ -141,10 +160,80 @@ app.post("/api/translate", rateLimit("translate", 40, 60 * 60 * 1000), requireDa
     if (!response.ok) return res.status(response.status >= 500 ? 502 : response.status).json({ error: data?.error?.message || "翻译服务暂时不可用。" });
     const output = (data.output || []).flatMap(item => item.content || []).filter(item => item.type === "output_text").map(item => item.text).join("\n").trim();
     if (!output) return res.status(502).json({ error: "没有收到有效翻译结果，请重试。" });
-    res.json({ translation: output });
+    await saveHistory(req.deviceToken, text.trim(), output, "text", hasChinese ? targetLanguage : "Chinese");
+    res.json({ translation: output, sourceLanguage: hasChinese ? "Chinese" : "English or Bislama" });
   } catch (err) {
     res.status(err.name === "TimeoutError" ? 504 : 500).json({ error: err.name === "TimeoutError" ? "翻译等待超时，请稍后重试。" : "服务器连接失败，请稍后重试。" });
   }
+});
+
+app.post("/api/image-analyze", rateLimit("image", 20, 60 * 60 * 1000), requireDatabase, requireDevice, async (req, res) => {
+  try {
+    const { image, targetLanguage = "Bislama", style = "daily" } = req.body || {};
+    if (typeof image !== "string" || !/^data:image\/(jpeg|jpg|png|webp);base64,/.test(image) || image.length > 12_000_000)
+      return res.status(400).json({ error: "图片格式无效或文件太大，请选择较小的 JPG、PNG 或 WebP 图片。" });
+    if (!["Bislama", "English"].includes(targetLanguage)) return res.status(400).json({ error: "中文翻译目标无效。" });
+    if (!API_KEY) return res.status(503).json({ error: "服务器尚未配置 OPENAI_API_KEY。" });
+    const learning = await getLearningContext(req.deviceToken, "");
+    const instruction = `You are a visual assistant and expert translator for Vanuatu. Carefully inspect the image.
+Return the answer in Simplified Chinese using exactly these sections:
+【图片内容】Briefly identify visible objects, food, animals, signs, logos or scene. Do not guess uncertain details.
+【识别文字】Transcribe all legible text faithfully, preserving line breaks where practical. If there is no readable text, say "未发现清晰可读文字".
+【语言判断】Identify the language(s) of the visible text (Chinese, English, Vanuatu Bislama, or other/unclear).
+【翻译】Apply these rules to the legible text: if the text is Chinese, translate it into ${targetLanguage === "English" ? "English" : "natural local Vanuatu Bislama"}; if it is English or Vanuatu Bislama, translate it into Simplified Chinese. If multiple languages appear, translate each meaningful part appropriately. If no text is readable, explain that there is no text to translate.
+For Bislama, use natural everyday Vanuatu usage, not Tok Pisin or Solomon Pijin. Never invent text that cannot be read. Keep the output useful and concise.${learning}`;
+    const response = await fetch("https://api.openai.com/v1/responses", {
+      method: "POST",
+      headers: { "Authorization": `Bearer ${API_KEY}`, "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(60000),
+      body: JSON.stringify({
+        model: MODEL, instructions: instruction, max_output_tokens: 1800,
+        input: [{ role: "user", content: [
+          { type: "input_text", text: "请分析这张图片并按要求识别、解释和翻译。" },
+          { type: "input_image", image_url: image, detail: "high" }
+        ] }]
+      })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) return res.status(response.status >= 500 ? 502 : response.status).json({ error: data?.error?.message || "图片识别服务暂时不可用。" });
+    const output = (data.output || []).flatMap(item => item.content || []).filter(item => item.type === "output_text").map(item => item.text).join("\n").trim();
+    if (!output) return res.status(502).json({ error: "没有收到有效图片识别结果，请重试。" });
+    await saveHistory(req.deviceToken, "[图片识别]", output, "image", "自动判断");
+    res.json({ result: output });
+  } catch (err) {
+    res.status(err.name === "TimeoutError" ? 504 : 500).json({ error: err.name === "TimeoutError" ? "图片识别等待超时，请稍后重试。" : "图片识别失败，请稍后重试。" });
+  }
+});
+
+app.get("/api/history", requireDatabase, requireDevice, async (req, res) => {
+  try {
+    const r = await pool.query("SELECT id, source_text, translated_text, source_type, target_language, created_at FROM translation_history WHERE device_hash=$1 ORDER BY created_at DESC LIMIT 200", [hash(req.deviceToken)]);
+    res.json({ items: r.rows });
+  } catch { res.status(500).json({ error: "读取历史翻译失败。" }); }
+});
+app.delete("/api/history", requireDatabase, requireDevice, async (req, res) => {
+  try { await pool.query("DELETE FROM translation_history WHERE device_hash=$1", [hash(req.deviceToken)]); res.json({ ok: true }); }
+  catch { res.status(500).json({ error: "清空历史失败。" }); }
+});
+app.delete("/api/history/:id", requireDatabase, requireDevice, async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) return res.status(400).json({ error: "记录编号无效。" });
+  try { await pool.query("DELETE FROM translation_history WHERE id=$1 AND device_hash=$2", [Number(req.params.id), hash(req.deviceToken)]); res.json({ ok: true }); }
+  catch { res.status(500).json({ error: "删除记录失败。" }); }
+});
+app.post("/api/learn", rateLimit("learn", 80, 60 * 60 * 1000), requireDatabase, requireDevice, async (req, res) => {
+  const { sourceText, correctedText, note = "" } = req.body || {};
+  if (typeof sourceText !== "string" || !sourceText.trim() || sourceText.length > 5000 || typeof correctedText !== "string" || !correctedText.trim() || correctedText.length > 5000)
+    return res.status(400).json({ error: "原文和确认后的译文不能为空，且不能超过 5000 个字符。" });
+  try {
+    await pool.query("INSERT INTO learning_memory (device_hash, source_text, corrected_text, note) VALUES ($1,$2,$3,$4)", [hash(req.deviceToken), sourceText.trim(), correctedText.trim(), String(note).slice(0,500)]);
+    res.json({ ok: true });
+  } catch { res.status(500).json({ error: "保存学习经验失败。" }); }
+});
+app.get("/api/learn", requireDatabase, requireDevice, async (req, res) => {
+  try {
+    const r = await pool.query("SELECT id, source_text, corrected_text, note, created_at FROM learning_memory WHERE device_hash=$1 ORDER BY created_at DESC LIMIT 100", [hash(req.deviceToken)]);
+    res.json({ items: r.rows });
+  } catch { res.status(500).json({ error: "读取学习词库失败。" }); }
 });
 
 app.post("/api/word-meaning", rateLimit("meaning", 100, 60 * 60 * 1000), requireDatabase, requireDevice, async (req, res) => {
@@ -152,7 +241,7 @@ app.post("/api/word-meaning", rateLimit("meaning", 100, 60 * 60 * 1000), require
     const { word, context, direction = "zh-bi" } = req.body || {};
     if (typeof word !== "string" || !word.trim() || word.length > 100 || typeof context !== "string" || context.length > 1500) return res.status(400).json({ error: "词语信息无效。" });
     if (!API_KEY) return res.status(503).json({ error: "服务器尚未配置 OPENAI_API_KEY。" });
-    const instruction = `You are a bilingual Vanuatu Bislama and Simplified Chinese language tutor. Explain the selected word or short expression as it is used in the sentence. The sentence is a translation ${direction === "zh-bi" ? "from Chinese into Bislama" : "from Bislama into Chinese"}. Give a concise Simplified Chinese meaning, and mention a context-specific nuance only if useful. Do not guess if the selected item is punctuation or has no independent meaning. Answer in no more than 2 short Chinese sentences.`;
+    const instruction = `You are a bilingual Vanuatu Bislama and Simplified Chinese language tutor. Explain the selected word or short expression as it is used in the sentence. The selected word is from a translation result. Use the supplied sentence context to infer whether it is English, Vanuatu Bislama or Chinese. Give a concise Simplified Chinese meaning, and mention a context-specific nuance only if useful. Do not guess if the selected item is punctuation or has no independent meaning. Answer in no more than 2 short Chinese sentences.`;
     const response = await fetch("https://api.openai.com/v1/responses", {
       method: "POST", headers: { "Authorization": `Bearer ${API_KEY}`, "Content-Type": "application/json" },
       signal: AbortSignal.timeout(25000),
@@ -212,7 +301,26 @@ async function start() {
       revoked_at TIMESTAMPTZ,
       device_hash CHAR(64)
     )`);
-    console.log("Activation database ready.");
+    await pool.query(`CREATE TABLE IF NOT EXISTS translation_history (
+      id BIGSERIAL PRIMARY KEY,
+      device_hash CHAR(64) NOT NULL,
+      source_text TEXT NOT NULL,
+      translated_text TEXT NOT NULL,
+      source_type VARCHAR(20) NOT NULL DEFAULT 'text',
+      target_language VARCHAR(30) NOT NULL DEFAULT 'Chinese',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`);
+    await pool.query("CREATE INDEX IF NOT EXISTS translation_history_device_created_idx ON translation_history (device_hash, created_at DESC)");
+    await pool.query(`CREATE TABLE IF NOT EXISTS learning_memory (
+      id BIGSERIAL PRIMARY KEY,
+      device_hash CHAR(64) NOT NULL,
+      source_text TEXT NOT NULL,
+      corrected_text TEXT NOT NULL,
+      note VARCHAR(500),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`);
+    await pool.query("CREATE INDEX IF NOT EXISTS learning_memory_device_created_idx ON learning_memory (device_hash, created_at DESC)");
+    console.log("Activation, history and learning database ready.");
   } else console.warn("DATABASE_URL is missing: activation and translation APIs are locked until configured.");
   app.listen(PORT, () => console.log(`Bislama Translator running on port ${PORT}`));
 }

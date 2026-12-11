@@ -1,38 +1,42 @@
-# Bislama Translator v2
+# Bislama Translator V3
 
-Chinese ⇄ Vanuatu Bislama translator, with activation-code/device binding, word-level explanations, speech-rate controls, and an admin page.
+Smart Chinese / English / Vanuatu Bislama translator with image understanding, translation history and user-confirmed personal learning memory.
 
-## Features
-- Translation prompts tuned for natural everyday Vanuatu Bislama, with daily/formal/workplace/firm styles.
-- Bislama → Simplified Chinese and Chinese → Bislama.
-- Click an individual result word to request a contextual Chinese explanation.
-- Browser speech input and speech output, with adjustable playback speed.
-- One-time activation codes bound to a browser/device token; admin can issue, list, revoke, and reset codes.
-- PostgreSQL stores hashed activation codes and hashed device tokens.
+## V3 features
+- Automatically detects Chinese input and lets the user choose English or Vanuatu Bislama as the target.
+- Automatically translates English and Vanuatu Bislama into Simplified Chinese.
+- Press-and-hold speech input (release to stop). Speech playback / TTS has been removed.
+- Camera capture or image upload. AI identifies visible objects, food, animals, signs and other content, transcribes legible text, identifies its language, and translates it according to the same language rules.
+- Clear (×) button clears both source text and the current translation.
+- Translation history stored in PostgreSQL, scoped to the activated device; supports viewing, reuse, individual deletion and clearing all.
+- Personal learning memory: only translations explicitly confirmed by the user are saved. Relevant confirmed examples are supplied to later translation prompts. This is retrieval-based personalization, not automatic model retraining.
+- Existing activation-code/device binding and admin page retained.
+- Existing word explanation endpoint retained.
 
-## Required environment variables
-- `OPENAI_API_KEY`: OpenAI API key (server-side only).
-- `OPENAI_MODEL`: model name available to your API account (default `gpt-4.1-mini`).
-- `DATABASE_URL`: Render PostgreSQL **Internal Database URL**.
-- `ADMIN_SECRET`: a private random secret of at least 32 characters. Never put it in GitHub or the browser.
-- `DATABASE_SSL`: leave unset/false when using Render's internal URL in the same region. Set `true` only if your connection requires TLS.
+## Environment variables
+Keep the existing Render environment variables:
+- `OPENAI_API_KEY`
+- `OPENAI_MODEL` (default `gpt-4.1-mini`; use a vision-capable model available to your API account)
+- `DATABASE_URL`
+- `DATABASE_SSL`
+- `ADMIN_SECRET`
+- `PORT` (normally supplied by Render)
 
-## Deploy on Render
-1. Create a Render PostgreSQL database. For permanent production data, select a paid database plan; Render Free Postgres expires after 30 days.
-2. Put the web service and database in the same Render region. Copy the database's **Internal Database URL** from the database Connect page.
-3. In the existing Web Service → Environment, add `DATABASE_URL`, `ADMIN_SECRET`, and ensure `OPENAI_API_KEY` and `OPENAI_MODEL` remain present. Keep all values private.
-4. Push this project to the existing GitHub repository and let the existing Render service deploy. Build command may be `npm install`; Start command is `npm start`.
-5. Open `/admin.html`, enter `ADMIN_SECRET`, create activation codes, and share each generated code with one person/device.
-6. Open the normal site URL. Enter an activation code on the device that should be bound.
+The V3 server creates `translation_history` and `learning_memory` tables automatically at startup. Existing `activation_codes` data is not dropped or reset. Keep the same PostgreSQL database and the same `ADMIN_SECRET`.
 
-## Local development
-Node.js 18+ is required. Run `npm install`, set the environment variables above, then `npm start`.
+## Deploy to the existing Render service
+1. Back up/download the current GitHub repository before replacing files.
+2. Unzip this project.
+3. In the existing GitHub repository, replace the contents with the contents of the `bislama-translator` folder. Do not create a nested `bislama-translator/bislama-translator` folder.
+4. Commit the changes to the same branch connected to the existing Render Web Service.
+5. In Render, wait for the deploy to finish. Build command: `npm install`; Start command: `npm start`.
+6. Do not change or delete the existing Render PostgreSQL database or environment variables.
+7. Open the site and refresh it. If an old page is cached, close the site, reopen it, and refresh; the service worker cache name has been changed for V3.
+8. Existing device activation should continue to work. If the browser lost its local device token, ask the administrator to reset that activation code before activating again.
 
-## Device-binding limitation
-The app binds an activation code to a high-entropy token stored in that browser's local storage. This prevents normal reuse on another browser/device, but it is not hardware-level DRM. Clearing site data, changing browser profiles, or reinstalling the browser can remove the token; an administrator must reset that code's binding. Someone who deliberately copies the token can clone the browser authorization.
-
-## Speech limitation
-Speech recognition and speech synthesis are provided by the browser/device. There is no guarantee that a dedicated Vanuatu Bislama voice exists on a given phone. The speed selector changes playback rate, not the quality or accent of the system voice.
-
-## Billing
-OpenAI API calls are billed separately from a ChatGPT subscription. Render database/hosting charges are separate too.
+## Important notes
+- Image recognition requires a vision-capable model and OpenAI API billing. A ChatGPT subscription does not include API usage.
+- The server compresses uploaded images in the browser before sending them. Supported input types are common browser-readable image formats; the server accepts JPEG, PNG and WebP data URLs after conversion.
+- Translation history and personal learning records are stored in the same PostgreSQL database, tied to the hashed activated-device token. They are not shared across devices.
+- User learning is opt-in: click “确认并学习此翻译”, review/edit the translation, then save. The system retrieves up to 30 recent confirmed examples for later translations; it does not retrain the model.
+- Do not paste API keys, database URLs, or the admin secret into public files or chat.
