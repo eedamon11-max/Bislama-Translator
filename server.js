@@ -175,33 +175,31 @@ app.post("/api/image-analyze", rateLimit("image", 20, 60 * 60 * 1000), requireDa
     if (!["Bislama", "English"].includes(targetLanguage)) return res.status(400).json({ error: "中文翻译目标无效。" });
     if (!API_KEY) return res.status(503).json({ error: "服务器尚未配置 OPENAI_API_KEY。" });
     const learning = await getLearningContext(req.deviceToken, "");
-    const instruction = `You are a visual assistant and expert translator for Vanuatu. Carefully inspect the image.
-Return the answer in Simplified Chinese using exactly these sections:
-【图片内容】Briefly identify visible objects, food, animals, signs, logos or scene. Do not guess uncertain details.
-【识别文字】Transcribe all legible text faithfully, preserving line breaks where practical. If there is no readable text, say "未发现清晰可读文字".
-【语言判断】Identify the language(s) of the visible text (Chinese, English, Vanuatu Bislama, or other/unclear).
-【翻译】Apply these rules to the legible text: if the text is Chinese, translate it into ${targetLanguage === "English" ? "English" : "natural local Vanuatu Bislama"}; if it is English or Vanuatu Bislama, translate it into Simplified Chinese. If multiple languages appear, translate each meaningful part appropriately. If no text is readable, explain that there is no text to translate.
-For Bislama, use natural everyday Vanuatu usage, not Tok Pisin or Solomon Pijin. Never invent text that cannot be read. Keep the output useful and concise.${learning}`;
+    const instruction = `You are an expert OCR reader and translator. Do not describe or identify objects, food, people, logos, or the scene. Only read visible text and translate it.
+Return exactly these two sections in Simplified Chinese:
+【识别原文】Transcribe all legible text faithfully, preserving line breaks. If no text is readable, write: 未发现清晰可读文字。
+【翻译】If the visible text is Chinese, translate it into ${targetLanguage === "English" ? "clear natural English" : "natural locally spoken Vanuatu Bislama"}. If it is English or Vanuatu Bislama, translate it into natural Simplified Chinese. For multiple languages, translate each meaningful text block. Do not invent or omit readable words. If no text is readable, write: 没有可翻译的文字。
+For Bislama, use natural everyday Vanuatu usage, not Tok Pisin or Solomon Pijin. ${styles[style] || styles.daily}${learning}`;
     const response = await fetch("https://api.openai.com/v1/responses", {
-      method: "POST",
-      headers: { "Authorization": `Bearer ${API_KEY}`, "Content-Type": "application/json" },
+      method: "POST", headers: { "Authorization": `Bearer ${API_KEY}`, "Content-Type": "application/json" },
       signal: AbortSignal.timeout(60000),
-      body: JSON.stringify({
-        model: MODEL, instructions: instruction, max_output_tokens: 1800,
+      body: JSON.stringify({ model: MODEL, instructions: instruction, max_output_tokens: 1800,
         input: [{ role: "user", content: [
-          { type: "input_text", text: "请分析这张图片并按要求识别、解释和翻译。" },
+          { type: "input_text", text: "请只提取照片中的文字并翻译，不要描述图片内容。" },
           { type: "input_image", image_url: image, detail: "high" }
         ] }]
       })
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) return res.status(response.status >= 500 ? 502 : response.status).json({ error: data?.error?.message || "图片识别服务暂时不可用。" });
+    if (!response.ok) return res.status(response.status >= 500 ? 502 : response.status).json({ error: data?.error?.message || "照片翻译服务暂时不可用。" });
     const output = (data.output || []).flatMap(item => item.content || []).filter(item => item.type === "output_text").map(item => item.text).join("\n").trim();
-    if (!output) return res.status(502).json({ error: "没有收到有效图片识别结果，请重试。" });
-    await saveHistory(req.deviceToken, "[图片识别]", output, "image", "自动判断");
-    res.json({ result: output });
+    if (!output) return res.status(502).json({ error: "没有收到有效识别结果，请重试。" });
+    const extractedText = (output.match(/【识别原文】([\s\S]*?)(?=【翻译】|$)/)?.[1] || "").trim();
+    const translation = (output.match(/【翻译】([\s\S]*)$/)?.[1] || "").trim();
+    await saveHistory(req.deviceToken, extractedText || "[照片文字识别]", translation || output, "image", "自动判断");
+    res.json({ extractedText, translation: translation || output });
   } catch (err) {
-    res.status(err.name === "TimeoutError" ? 504 : 500).json({ error: err.name === "TimeoutError" ? "图片识别等待超时，请稍后重试。" : "图片识别失败，请稍后重试。" });
+    res.status(err.name === "TimeoutError" ? 504 : 500).json({ error: err.name === "TimeoutError" ? "照片翻译等待超时，请稍后重试。" : "照片翻译失败，请稍后重试。" });
   }
 });
 
