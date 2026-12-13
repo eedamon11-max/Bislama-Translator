@@ -111,10 +111,11 @@ const styles = {
   business: "Use direct, clear, practical workplace language suitable for giving staff instructions and business communication in Vanuatu.",
   strong: "Preserve a firm, annoyed, warning or corrective tone accurately, but do not add threats, insults or meaning that is not in the source."
 };
-const baseRules = `You are a careful translator specializing in Chinese and Vanuatu Bislama (the language used in Vanuatu). Translate for real communication between people in Vanuatu.
-For Chinese to Bislama: write idiomatic, locally understandable Vanuatu Bislama, not Tok Pisin, Solomon Pijin, or a literal Chinese-to-English-to-Bislama calque. Use familiar everyday wording and natural word order. Keep the speaker's intent, relationship, politeness, and emotional tone. Prefer common established spellings; do not invent spellings or unnecessarily mix English into Bislama. If an English loanword is the normal local choice, it may be retained.
-For Bislama to Chinese: interpret the sentence in its Vanuatu context and translate its intended meaning into natural Simplified Chinese. Do not mechanically map each word.
-Never add facts, explanations, greetings, or advice. Return only the translation. If genuinely ambiguous, choose the most likely natural interpretation and preserve ambiguity rather than inventing detail.`;
+const baseRules = `You are an expert translator for everyday communication in Port Vila and Vanuatu, specializing in Simplified Chinese, English, and Vanuatu Bislama.
+Translate meaning, intent, register and relationship rather than word order. For Chinese to Bislama, produce natural, idiomatic, locally understandable Vanuatu Bislama as a fluent local speaker would commonly say it. Do not translate through English. Do not use Tok Pisin or Solomon Islands Pijin. Prefer established, common Bislama vocabulary and spelling; avoid invented forms, unnecessary English, stiff textbook constructions and word-for-word calques. Keep sentences concise when that is natural, but never omit meaning.
+Respect the context: workplace instructions, warnings, friendly conversation and formal notices require different tone. Do not make a polite sentence harsher or a firm sentence softer. Use only the context supplied; do not invent relationships or facts.
+For Bislama to Chinese, understand local idioms and intended meaning and produce fluent Simplified Chinese, not a word-by-word gloss.
+Use user-confirmed examples only when genuinely relevant and never force an old translation onto a different context. Never add explanations or alternatives. Return only the translation. If genuinely ambiguous, choose the most likely natural meaning without inventing details.`;
 
 async function getLearningContext(deviceToken, input) {
   try {
@@ -175,31 +176,46 @@ app.post("/api/image-analyze", rateLimit("image", 20, 60 * 60 * 1000), requireDa
     if (!["Bislama", "English"].includes(targetLanguage)) return res.status(400).json({ error: "中文翻译目标无效。" });
     if (!API_KEY) return res.status(503).json({ error: "服务器尚未配置 OPENAI_API_KEY。" });
     const learning = await getLearningContext(req.deviceToken, "");
-    const instruction = `You are an expert OCR reader and translator. Do not describe or identify objects, food, people, logos, or the scene. Only read visible text and translate it.
-Return exactly these two sections in Simplified Chinese:
-【识别原文】Transcribe all legible text faithfully, preserving line breaks. If no text is readable, write: 未发现清晰可读文字。
-【翻译】If the visible text is Chinese, translate it into ${targetLanguage === "English" ? "clear natural English" : "natural locally spoken Vanuatu Bislama"}. If it is English or Vanuatu Bislama, translate it into natural Simplified Chinese. For multiple languages, translate each meaningful text block. Do not invent or omit readable words. If no text is readable, write: 没有可翻译的文字。
-For Bislama, use natural everyday Vanuatu usage, not Tok Pisin or Solomon Pijin. ${styles[style] || styles.daily}${learning}`;
+    const instruction = `You are an OCR and translation system for Vanuatu. Do NOT describe, identify, classify or explain any objects, food, animals, people, logos or scenes. Only read visible text and translate it.
+1. Transcribe all clearly legible text faithfully. Preserve meaningful line breaks. Do not guess missing or blurry words.
+2. Identify the language of the text.
+3. If the text is Simplified or Traditional Chinese, translate it into ${targetLanguage === "English" ? "natural English" : "natural, everyday Vanuatu Bislama commonly used in Port Vila"}.
+4. If the text is English or Vanuatu Bislama, translate it into natural Simplified Chinese.
+5. If multiple languages are present, translate each meaningful text passage. If no text is legible, return an empty translation and say no readable text was found.
+For Bislama, use established local vocabulary, spelling and natural local word order. Do not use Tok Pisin or Solomon Islands Pijin. Do not add information that is not visible.
+Return ONLY valid JSON with exactly these keys: {"recognized_text":"...","translation":"...","language":"..."}. Do not wrap it in markdown.${learning}`;
     const response = await fetch("https://api.openai.com/v1/responses", {
-      method: "POST", headers: { "Authorization": `Bearer ${API_KEY}`, "Content-Type": "application/json" },
+      method: "POST",
+      headers: { "Authorization": `Bearer ${API_KEY}`, "Content-Type": "application/json" },
       signal: AbortSignal.timeout(60000),
-      body: JSON.stringify({ model: MODEL, instructions: instruction, max_output_tokens: 1800,
+      body: JSON.stringify({
+        model: MODEL, instructions: instruction, max_output_tokens: 1800,
         input: [{ role: "user", content: [
-          { type: "input_text", text: "请只提取照片中的文字并翻译，不要描述图片内容。" },
+          { type: "input_text", text: "请只提取图片中可读文字并翻译，不要描述图片内容。" },
           { type: "input_image", image_url: image, detail: "high" }
         ] }]
       })
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) return res.status(response.status >= 500 ? 502 : response.status).json({ error: data?.error?.message || "照片翻译服务暂时不可用。" });
-    const output = (data.output || []).flatMap(item => item.content || []).filter(item => item.type === "output_text").map(item => item.text).join("\n").trim();
-    if (!output) return res.status(502).json({ error: "没有收到有效识别结果，请重试。" });
-    const extractedText = (output.match(/【识别原文】([\s\S]*?)(?=【翻译】|$)/)?.[1] || "").trim();
-    const translation = (output.match(/【翻译】([\s\S]*)$/)?.[1] || "").trim();
-    await saveHistory(req.deviceToken, extractedText || "[照片文字识别]", translation || output, "image", "自动判断");
-    res.json({ extractedText, translation: translation || output });
+    if (!response.ok) return res.status(response.status >= 500 ? 502 : response.status).json({ error: data?.error?.message || "图片识别服务暂时不可用。" });
+    const raw = (data.output || []).flatMap(item => item.content || []).filter(item => item.type === "output_text").map(item => item.text).join("\n").trim();
+    if (!raw) return res.status(502).json({ error: "没有收到有效图片识别结果，请重试。" });
+    let parsed;
+    try {
+      const cleaned = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+      parsed = JSON.parse(cleaned);
+    } catch {
+      return res.status(502).json({ error: "识别结果格式异常，请重新拍照或重试。" });
+    }
+    const recognizedText = String(parsed.recognized_text || "").trim();
+    const translation = String(parsed.translation || "").trim();
+    const language = String(parsed.language || "").trim();
+    if (!recognizedText && !translation) return res.status(422).json({ error: "没有发现清晰可读的文字，请拍清楚一点再试。" });
+    const result = `识别文字：\n${recognizedText || "未识别到清晰文字"}\n\n翻译：\n${translation || "没有可翻译的文字"}`;
+    await saveHistory(req.deviceToken, recognizedText || "[照片文字]", result, "image", "自动判断");
+    res.json({ result, recognizedText, translation, language });
   } catch (err) {
-    res.status(err.name === "TimeoutError" ? 504 : 500).json({ error: err.name === "TimeoutError" ? "照片翻译等待超时，请稍后重试。" : "照片翻译失败，请稍后重试。" });
+    res.status(err.name === "TimeoutError" ? 504 : 500).json({ error: err.name === "TimeoutError" ? "图片识别等待超时，请稍后重试。" : "图片识别失败，请稍后重试。" });
   }
 });
 
